@@ -1,11 +1,16 @@
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
-import { Plugin, SettingsPage, Style } from "@opencode/plugin/gui"
+import { Schema } from "effect"
+import { Plugin, SettingsPage, Slot, Store, Style } from "@opencode/plugin/gui"
 import { MIN_CEILING, type Changes, type Override } from "./cap.ts"
 import css from "./gui.css?inline"
+import { CompactionMeter } from "./meter.tsx"
 import { ContextCap, type CapRow, type CapState } from "./rpc.ts"
 import { formatTokens, parseOverride, parseTokens } from "./tokens.ts"
 
+const Prefs = Schema.Struct({ meter: Schema.Boolean })
+
 export default Plugin.define({
+  stores: { prefs: Store.global(Prefs, { meter: true }) },
   i18n: {
     en: {
       title: "Context cap",
@@ -43,10 +48,27 @@ export default Plugin.define({
       "reason.model": "compacts at {{at}}, already below the cap",
       "reason.modelOverride": "compacts at {{at}}: the override is past the model's own compaction point",
       "reason.unknown": "OpenCode doesn't compact it automatically",
+      "header.section": "Session header",
+      meter: "Compaction meter",
+      "meter.description":
+        "Show a square beside the context usage that fills from the bottom as the session nears its compaction point.",
+      "meter.search": "Show progress toward automatic compaction in the session header.",
+      "meter.tooltip": "{{used}} of {{point}} before compaction ({{percent}}%)",
     },
   },
   setup(ctx) {
     ctx.add(Style, css)
+    const prefs = ctx.stores.prefs
+    ctx.add(Slot, {
+      at: "session.header",
+      // Right after the app's context usage button.
+      order: 11,
+      render: (input) => (
+        <Show when={prefs.value.meter}>
+          <CompactionMeter ctx={ctx} session={input.session} />
+        </Show>
+      ),
+    })
     ctx.add(SettingsPage, {
       id: "context-cap",
       icon: "sliders",
@@ -59,16 +81,23 @@ export default Plugin.define({
           { id: "context-cap-target", title: ctx.t("target"), description: ctx.t("target.search") },
           { id: "context-cap-margin", title: ctx.t("margin"), description: ctx.t("margin.search") },
           { id: "context-cap-models", title: ctx.t("models.find"), description: ctx.t("models.search") },
+          { id: "context-cap-meter", title: ctx.t("meter"), description: ctx.t("meter.search") },
         ]
       },
-      render: () => <Page ctx={ctx} />,
+      render: () => (
+        <Page
+          ctx={ctx}
+          meter={prefs.value.meter}
+          onMeter={(meter) => prefs.update((draft) => void (draft.meter = meter))}
+        />
+      ),
     })
   },
 })
 
 type Context = Parameters<Plugin.Setup>[0]
 
-function Page(props: { ctx: Context }) {
+function Page(props: { ctx: Context; meter: boolean; onMeter: (meter: boolean) => void }) {
   const ui = props.ctx.ui
   const t = props.ctx.t
   const server = () =>
@@ -119,6 +148,11 @@ function Page(props: { ctx: Context }) {
           </ui.SettingsSection>
         )}
       </Show>
+      <ui.SettingsSection title={t("header.section")}>
+        <ui.SettingsRow id="context-cap-meter" title={t("meter")} description={t("meter.description")}>
+          <ui.Switch label={t("meter")} hideLabel checked={props.meter} onChange={props.onMeter} />
+        </ui.SettingsRow>
+      </ui.SettingsSection>
       <Show when={state()}>
         {(current) => (
           <>

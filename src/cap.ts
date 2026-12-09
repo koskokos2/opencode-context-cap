@@ -72,6 +72,12 @@ export function effective(configured: Settings, saved: Saved): Settings {
   return { target: saved.target ?? configured.target, tierMargin: saved.tierMargin ?? configured.tierMargin }
 }
 
+/** A model's token limits; 0 or absent when unknown. */
+export interface Limit {
+  readonly context?: number
+  readonly input?: number
+}
+
 /** The parts of `Model.Info` the cap depends on. */
 export interface Sizing {
   readonly limit: Pick<Model.Info["limit"], "context" | "input">
@@ -79,10 +85,7 @@ export interface Sizing {
 }
 
 export function plan(model: Sizing, settings: Settings, override?: Override): Plan {
-  const window =
-    model.limit.input && model.limit.context
-      ? Math.min(model.limit.input, model.limit.context)
-      : model.limit.input || model.limit.context
+  const window = inputWindow(model.limit)
   const tiers = model.cost.flatMap((cost) => (cost.tier ? [cost.tier.size] : []))
   const tier = tiers.length > 0 ? Math.min(...tiers) : undefined
   const priced = tier === undefined ? {} : { tier }
@@ -95,6 +98,23 @@ export function plan(model: Sizing, settings: Settings, override?: Override): Pl
   const input = wanted >= MIN_CEILING ? inputFor(wanted) : window
   if (input >= window) return { window, ...priced, native, ceiling: native, reason: "model" }
   return { window, ...priced, native, ceiling: ceiling(input), input, reason }
+}
+
+/** The largest prompt a model takes, or 0 when unknown. The context window also holds the reply, so it caps the input. */
+export function inputWindow(limit: Limit) {
+  return limit.input && limit.context ? Math.min(limit.input, limit.context) : limit.input || limit.context || 0
+}
+
+/**
+ * Where opencode compacts a model with this limit and `compaction.buffer`, as its server computes it, or 0 when the
+ * window is unknown. A buffer that leaves no room is ignored, as opencode ignores it.
+ */
+export function compactionPoint(limit: Limit, buffer?: number | string) {
+  const window = inputWindow(limit)
+  if (!window) return 0
+  const tokens = typeof buffer === "string" ? Math.round((window * Number.parseFloat(buffer)) / 100) : buffer
+  if (tokens !== undefined && tokens < window) return window - tokens
+  return ceiling(window)
 }
 
 /** Where opencode compacts a model with this input window. */

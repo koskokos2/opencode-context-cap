@@ -6,6 +6,8 @@ Models with a 1M-token window would otherwise run until roughly 850k tokens befo
 
 Open **Settings → Context cap** in OpenCode Desktop to see where each model compacts and to override it.
 
+The session header gets a small square beside OpenCode's context usage. It fills from the bottom as the session approaches its compaction point, and is full when automatic compaction starts. Hover it to see the tokens used and where compaction starts.
+
 ## Install
 
 With the [OpenCode V2 CLI](https://opencode.ai/docs/#cli), run:
@@ -40,6 +42,7 @@ For each model, the plugin lowers `limit.input` so that OpenCode's default compa
 - Change the compaction point or the price step margin for every model. Leave a field empty to use the value from your config.
 - Type a compaction point next to a model to override it, or `off` to leave that model at OpenCode's default. Press Enter to save, or **Reset** to go back to the automatic value.
 - Values accept `400k`, `1.2m` or `400000`. A compaction point must be at least 20k.
+- Switch off **Compaction meter** to hide the square from the session header.
 
 Changes apply at once, without a restart.
 
@@ -81,7 +84,7 @@ To set defaults in your config instead, replace the plugin's entry in `plugins` 
 
 - The numbers assume OpenCode's default 15% reserve. Leave `compaction.buffer` unset: a buffer replaces the reserve, and compaction then happens elsewhere.
 - A per-model `limit` in your OpenCode config is applied after plugins, so it still wins for that model, and the settings page doesn't show it. Use the page's overrides instead.
-- The context meter shows the capped window, so a 1M model reads as about 470k.
+- OpenCode's own context meter measures against the capped window, so a 1M model reads as about 470k and compaction starts at about 85%. The compaction meter measures against the compaction point instead.
 - OpenCode starts writing a background summary up to 60k tokens before the compaction point.
 - A model's price step is found only if its provider passes through the catalog's pricing. A provider that doesn't is capped at the target; override it on the settings page.
 

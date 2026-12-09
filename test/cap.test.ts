@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { applyChanges, ceiling, defaults, inputFor, plan, readSaved, readSettings, type Sizing } from "../src/cap.ts"
+import { applyChanges, ceiling, compactionPoint, defaults, inputFor, plan, readSaved, readSettings, type Sizing } from "../src/cap.ts"
 
 const flat = (context: number, input?: number): Sizing => ({ limit: { context, input }, cost: [{}] })
 
@@ -108,5 +108,25 @@ describe("applyChanges", () => {
   test("does not change the settings it was given", () => {
     applyChanges(saved, { models: { openai: { "gpt-6.2-sol": null } } })
     expect(saved.models.openai["gpt-6.2-sol"]).toBe(250_000)
+  })
+})
+
+describe("compactionPoint", () => {
+  test("keeps opencode's default reserve without a buffer", () => {
+    expect(compactionPoint({ context: 1_000_000, input: 470_588 })).toBe(400_000)
+    expect(compactionPoint({ context: 200_000 })).toBe(170_000)
+  })
+
+  test("applies a percentage or token buffer to the input window", () => {
+    expect(compactionPoint({ context: 1_000_000 }, "50%")).toBe(500_000)
+    expect(compactionPoint({ context: 1_000_000, input: 600_000 }, 100_000)).toBe(500_000)
+  })
+
+  test("ignores a buffer that leaves no room", () => {
+    expect(compactionPoint({ context: 200_000 }, 500_000)).toBe(170_000)
+  })
+
+  test("is 0 when the window is unknown", () => {
+    expect(compactionPoint({ context: 0 })).toBe(0)
   })
 })

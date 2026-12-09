@@ -12,3 +12,21 @@
 [data-slot="settings-row-control"] > [data-component].context-cap-search {
   width: 200px;
 }
+
+.context-cap-meter {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  padding: 0 6px;
+}
+
+.context-cap-meter-outline {
+  stroke: var(--v2-background-bg-layer-04);
+}
+
+.context-cap-meter-fill {
+  fill: var(--v2-icon-icon-base);
+  transition:
+    y 0.35s cubic-bezier(0.65, 0, 0.35, 1),
+    height 0.35s cubic-bezier(0.65, 0, 0.35, 1);
+}
