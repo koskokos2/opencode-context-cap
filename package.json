@@ -9,7 +9,7 @@
     "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "scripts": {
-    "build": "vite build",
+    "build:gui": "vite build",
     "dev": "vite build --watch",
     "test": "bun test",
     "typecheck": "tsc --noEmit"

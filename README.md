@@ -96,7 +96,7 @@ For a local checkout, add its absolute path to `plugins` in your global `opencod
 bun install
 bun test
 bun run typecheck
-bun run build
+bun run build:gui
 ```
 
-Rebuild `dist/gui-experimental.cjs` after GUI changes, and commit it.
+Rebuild `dist/gui-experimental.cjs` after GUI changes, and commit it. Don't add a `build`, `prepare`, `prepack` or install-lifecycle script: npm runs those when installing from Git, and that step fails under `opencode plugin add`.
