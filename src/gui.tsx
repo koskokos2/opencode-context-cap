@@ -164,19 +164,22 @@ function Page(props: { ctx: Context }) {
               <ui.SettingsRow
                 id="context-cap-models"
                 title={t("models.find")}
+                description={t("models.search")}
+              >
+                <ui.TextInput
+                  class="context-cap-search"
+                  type="search"
+                  label={t("models.find")}
+                  placeholder={t("models.findPlaceholder")}
+                  value={query()}
+                  onInput={setQuery}
+                />
+              </ui.SettingsRow>
+              <ui.SettingsRow
+                title={t("models.all")}
                 description={all() ? t("models.showingAll") : t("models.showingCapped")}
               >
-                <div class="context-cap-control">
-                  <ui.TextInput
-                    class="context-cap-search"
-                    type="search"
-                    label={t("models.find")}
-                    placeholder={t("models.findPlaceholder")}
-                    value={query()}
-                    onInput={setQuery}
-                  />
-                  <ui.Switch label={t("models.all")} checked={all()} onChange={setAll} />
-                </div>
+                <ui.Switch label={t("models.all")} hideLabel checked={all()} onChange={setAll} />
               </ui.SettingsRow>
               <For each={rows()} fallback={<ui.SettingsRow title={t("models.none")} />}>
                 {(row) => (

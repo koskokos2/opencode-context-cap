@@ -4,10 +4,11 @@
   gap: 6px;
 }
 
-.context-cap-field {
+/* The host stretches text inputs in settings rows to 100% with a two-attribute selector. */
+.context-cap-control > [data-component].context-cap-field {
   width: 96px;
 }
 
-.context-cap-search {
+[data-slot="settings-row-control"] > [data-component].context-cap-search {
   width: 200px;
 }
