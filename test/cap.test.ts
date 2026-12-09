@@ -10,9 +10,8 @@ const tiered = (context: number, input: number, ...tiers: number[]): Sizing => (
 
 describe("plan", () => {
   test("caps a 1M model with flat pricing so it compacts at the target", () => {
-    expect(plan(flat(1_000_000), defaults)).toEqual({
+    expect(plan(flat(1_000_000), defaults)).toStrictEqual({
       window: 1_000_000,
-      tier: undefined,
       native: 850_000,
       ceiling: 400_000,
       input: 470_588,

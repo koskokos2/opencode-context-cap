@@ -85,15 +85,16 @@ export function plan(model: Sizing, settings: Settings, override?: Override): Pl
       : model.limit.input || model.limit.context
   const tiers = model.cost.flatMap((cost) => (cost.tier ? [cost.tier.size] : []))
   const tier = tiers.length > 0 ? Math.min(...tiers) : undefined
-  if (!window) return { window: 0, tier, native: 0, ceiling: 0, reason: "unknown" }
+  const priced = tier === undefined ? {} : { tier }
+  if (!window) return { window: 0, ...priced, native: 0, ceiling: 0, reason: "unknown" }
   const native = ceiling(window)
-  if (override === "off") return { window, tier, native, ceiling: native, reason: "off" }
+  if (override === "off") return { window, ...priced, native, ceiling: native, reason: "off" }
   const belowTier = tier === undefined ? Number.POSITIVE_INFINITY : tier - settings.tierMargin
   const wanted = override ?? Math.min(settings.target, belowTier)
   const reason = override !== undefined ? "override" : wanted === settings.target ? "target" : "tier"
   const input = wanted >= MIN_CEILING ? inputFor(wanted) : window
-  if (input >= window) return { window, tier, native, ceiling: native, reason: "model" }
-  return { window, tier, native, ceiling: ceiling(input), input, reason }
+  if (input >= window) return { window, ...priced, native, ceiling: native, reason: "model" }
+  return { window, ...priced, native, ceiling: ceiling(input), input, reason }
 }
 
 /** Where opencode compacts a model with this input window. */

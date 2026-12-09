@@ -21,7 +21,15 @@ const plugin: Plugin.Plugin = {
             draft.limit.input = result.input
           })
         if (!model.enabled) return []
-        return [{ ...result, providerID: model.providerID, modelID: model.id, name: model.name, override }]
+        return [
+          {
+            ...result,
+            providerID: model.providerID,
+            modelID: model.id,
+            name: model.name,
+            ...(override !== undefined && { override }),
+          },
+        ]
       })
     })
 
@@ -36,7 +44,10 @@ const plugin: Plugin.Plugin = {
     const state = (): CapState => ({
       file,
       configured,
-      saved: { target: saved.target, tierMargin: saved.tierMargin },
+      saved: {
+        ...(saved.target !== undefined && { target: saved.target }),
+        ...(saved.tierMargin !== undefined && { tierMargin: saved.tierMargin }),
+      },
       models,
     })
 
