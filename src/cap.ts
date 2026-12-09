@@ -7,34 +7,156 @@ export interface Settings {
   readonly tierMargin: number
 }
 
+/** A model's own compaction point in tokens, or `off` to leave the model as opencode configures it. */
+export type Override = number | "off"
+
+export type Overrides = Readonly<Record<string, Readonly<Record<string, Override>>>>
+
+/** What the settings file holds. Each value replaces the plugin option of the same name. */
+export interface Saved {
+  readonly target?: number
+  readonly tierMargin?: number
+  /** By provider ID, then model ID. */
+  readonly models?: Overrides
+}
+
+/** An edit to `Saved`: `null` removes a value, an absent key keeps it. */
+export interface Changes {
+  readonly target?: number | null
+  readonly tierMargin?: number | null
+  readonly models?: Readonly<Record<string, Readonly<Record<string, Override | null>>>>
+}
+
+/**
+ * Why a model compacts where it does.
+ * - `target`: the plugin's target.
+ * - `tier`: below the model's first context price step.
+ * - `override`: the user's per-model value.
+ * - `off`: the user turned the cap off for this model.
+ * - `model`: the model's own window already compacts sooner.
+ * - `unknown`: the model reports no window.
+ */
+export type Reason = "target" | "tier" | "override" | "off" | "model" | "unknown"
+
+export interface Plan {
+  /** The model's input window before this plugin, or 0 when unknown. */
+  readonly window: number
+  /** The context size at which the model's price first rises. */
+  readonly tier?: number
+  /** Where opencode would compact without this plugin, or 0 when unknown. */
+  readonly native: number
+  /** Where opencode compacts with this plugin, or 0 when unknown. */
+  readonly ceiling: number
+  /** The `limit.input` the plugin sets; undefined leaves the model unchanged. */
+  readonly input?: number
+  readonly reason: Reason
+}
+
 export const defaults: Settings = { target: 400_000, tierMargin: 12_000 }
 
-// With `compaction.buffer` unset, opencode compacts once the prompt reaches the input window minus this share.
+/** The smallest compaction point accepted; below it opencode's fixed reserve no longer maps onto a window. */
+export const MIN_CEILING = 20_000
+
+// With `compaction.buffer` unset, opencode compacts once the prompt reaches the input window minus the larger of these.
 const RESERVE_SHARE = 0.15
+const RESERVE_MIN = 16_000
 
 export function readSettings(options: PluginOptions): Settings {
   return {
-    target: isTokens(options.target) && options.target > 0 ? options.target : defaults.target,
+    target: isCeiling(options.target) ? options.target : defaults.target,
     tierMargin: isTokens(options.tierMargin) ? options.tierMargin : defaults.tierMargin,
   }
 }
 
-/**
- * The `limit.input` that makes opencode compact at the target, or at `tierMargin` below the model's first context
- * price tier when that comes sooner. Undefined when the model's own window already compacts earlier.
- */
-export function inputCap(model: Pick<Model.Info, "limit" | "cost">, settings: Settings) {
+export function effective(configured: Settings, saved: Saved): Settings {
+  return { target: saved.target ?? configured.target, tierMargin: saved.tierMargin ?? configured.tierMargin }
+}
+
+/** The parts of `Model.Info` the cap depends on. */
+export interface Sizing {
+  readonly limit: Pick<Model.Info["limit"], "context" | "input">
+  readonly cost: readonly { readonly tier?: { readonly size: number } }[]
+}
+
+export function plan(model: Sizing, settings: Settings, override?: Override): Plan {
   const window =
     model.limit.input && model.limit.context
       ? Math.min(model.limit.input, model.limit.context)
       : model.limit.input || model.limit.context
-  const tier = Math.min(...model.cost.flatMap((cost) => (cost.tier ? [cost.tier.size] : [])))
-  const target = Math.min(settings.target, tier - settings.tierMargin)
-  if (!window || target <= 0) return undefined
-  const input = Math.round(target / (1 - RESERVE_SHARE))
-  return input < window ? input : undefined
+  const tiers = model.cost.flatMap((cost) => (cost.tier ? [cost.tier.size] : []))
+  const tier = tiers.length > 0 ? Math.min(...tiers) : undefined
+  if (!window) return { window: 0, tier, native: 0, ceiling: 0, reason: "unknown" }
+  const native = ceiling(window)
+  if (override === "off") return { window, tier, native, ceiling: native, reason: "off" }
+  const belowTier = tier === undefined ? Number.POSITIVE_INFINITY : tier - settings.tierMargin
+  const wanted = override ?? Math.min(settings.target, belowTier)
+  const reason = override !== undefined ? "override" : wanted === settings.target ? "target" : "tier"
+  const input = wanted >= MIN_CEILING ? inputFor(wanted) : window
+  if (input >= window) return { window, tier, native, ceiling: native, reason: "model" }
+  return { window, tier, native, ceiling: ceiling(input), input, reason }
 }
 
-function isTokens(value: unknown): value is number {
+/** Where opencode compacts a model with this input window. */
+export function ceiling(window: number) {
+  return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0)
+}
+
+/** The input window at which opencode compacts at `target`, give or take a token. */
+export function inputFor(target: number) {
+  const window = Math.round(target / (1 - RESERVE_SHARE))
+  return Math.floor(window * RESERVE_SHARE) >= RESERVE_MIN ? window : target + RESERVE_MIN
+}
+
+/** Keeps the valid parts of a settings file. */
+export function readSaved(value: unknown): Saved {
+  if (!isRecord(value)) return {}
+  const models = isRecord(value.models) ? readOverrides(value.models) : {}
+  return {
+    ...(isCeiling(value.target) && { target: value.target }),
+    ...(isTokens(value.tierMargin) && { tierMargin: value.tierMargin }),
+    ...(Object.keys(models).length > 0 && { models }),
+  }
+}
+
+export function applyChanges(saved: Saved, changes: Changes): Saved {
+  const models: Record<string, Record<string, Override>> = Object.fromEntries(
+    Object.entries(saved.models ?? {}).map(([providerID, entries]) => [providerID, { ...entries }]),
+  )
+  for (const [providerID, entries] of Object.entries(changes.models ?? {})) {
+    const provider = (models[providerID] ??= {})
+    for (const [modelID, value] of Object.entries(entries)) {
+      if (value === null) delete provider[modelID]
+      else provider[modelID] = value
+    }
+    if (Object.keys(provider).length === 0) delete models[providerID]
+  }
+  const target = changes.target === undefined ? saved.target : (changes.target ?? undefined)
+  const tierMargin = changes.tierMargin === undefined ? saved.tierMargin : (changes.tierMargin ?? undefined)
+  return readSaved({ target, tierMargin, models })
+}
+
+export function isOverride(value: unknown): value is Override {
+  return value === "off" || isCeiling(value)
+}
+
+export function isCeiling(value: unknown): value is number {
+  return isTokens(value) && value >= MIN_CEILING
+}
+
+export function isTokens(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0
+}
+
+function readOverrides(value: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([providerID, entries]) => {
+      if (!isRecord(entries)) return []
+      const kept = Object.entries(entries).filter((entry): entry is [string, Override] => isOverride(entry[1]))
+      return kept.length > 0 ? [[providerID, Object.fromEntries(kept)]] : []
+    }),
+  )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }

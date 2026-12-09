@@ -1,47 +1,70 @@
 import { describe, expect, test } from "bun:test"
-import { defaults, inputCap, readSettings } from "../src/cap.ts"
+import { applyChanges, ceiling, defaults, inputFor, plan, readSaved, readSettings, type Sizing } from "../src/cap.ts"
 
-const flat = (context: number, input?: number) => ({
-  limit: { context, input, output: 128_000 },
-  cost: [{ input: 4, output: 20, cache: { read: 0.2, write: 5 } }],
+const flat = (context: number, input?: number): Sizing => ({ limit: { context, input }, cost: [{}] })
+
+const tiered = (context: number, input: number, ...tiers: number[]): Sizing => ({
+  limit: { context, input },
+  cost: [{}, ...tiers.map((size) => ({ tier: { size } }))],
 })
 
-const tiered = (context: number, input: number, tier: number) => ({
-  limit: { context, input, output: 128_000 },
-  cost: [
-    { input: 2, output: 10, cache: { read: 0.1, write: 2.5 } },
-    { tier: { type: "context" as const, size: tier }, input: 4, output: 15, cache: { read: 0.2, write: 5 } },
-  ],
-})
-
-describe("inputCap", () => {
+describe("plan", () => {
   test("caps a 1M model with flat pricing so it compacts at the target", () => {
-    expect(inputCap(flat(1_000_000), defaults)).toBe(470_588)
-    expect(inputCap(flat(1_048_576), defaults)).toBe(470_588)
+    expect(plan(flat(1_000_000), defaults)).toEqual({
+      window: 1_000_000,
+      tier: undefined,
+      native: 850_000,
+      ceiling: 400_000,
+      input: 470_588,
+      reason: "target",
+    })
+    expect(plan(flat(1_048_576), defaults).input).toBe(470_588)
   })
 
   test("caps a tiered model below its first context price tier", () => {
-    expect(inputCap(tiered(1_050_000, 922_000, 272_000), defaults)).toBe(305_882)
+    const result = plan(tiered(1_050_000, 922_000, 272_000), defaults)
+    expect(result).toMatchObject({ window: 922_000, tier: 272_000, ceiling: 260_000, input: 305_882, reason: "tier" })
   })
 
   test("uses the lowest tier when a model has several", () => {
-    const model = tiered(1_050_000, 922_000, 500_000)
-    model.cost.push({ tier: { type: "context", size: 200_000 }, input: 3, output: 12, cache: { read: 0.1, write: 3 } })
-    expect(inputCap(model, defaults)).toBe(221_176)
+    expect(plan(tiered(1_050_000, 922_000, 500_000, 200_000), defaults)).toMatchObject({
+      tier: 200_000,
+      ceiling: 188_000,
+      input: 221_176,
+    })
   })
 
   test("leaves models whose window already compacts before the target", () => {
-    expect(inputCap(flat(200_000), defaults)).toBeUndefined()
-    expect(inputCap(flat(470_588), defaults)).toBeUndefined()
+    expect(plan(flat(200_000), defaults)).not.toHaveProperty("input")
+    expect(plan(flat(200_000), defaults)).toMatchObject({ ceiling: 170_000, reason: "model" })
+    expect(plan(flat(470_588), defaults).input).toBeUndefined()
+    expect(plan(flat(1_000_000, 400_000), defaults).input).toBeUndefined()
+    expect(plan(flat(1_000_000, 900_000), defaults).input).toBe(470_588)
   })
 
   test("leaves models with no known window", () => {
-    expect(inputCap(flat(0), defaults)).toBeUndefined()
+    expect(plan(flat(0), defaults)).toEqual({ window: 0, tier: undefined, native: 0, ceiling: 0, reason: "unknown" })
   })
 
-  test("reads the input limit when it is below the context window", () => {
-    expect(inputCap(flat(1_000_000, 400_000), defaults)).toBeUndefined()
-    expect(inputCap(flat(1_000_000, 900_000), defaults)).toBe(470_588)
+  test("applies a per-model override, even above the target", () => {
+    expect(plan(flat(1_000_000), defaults, 600_000)).toMatchObject({ ceiling: 600_000, reason: "override" })
+    expect(plan(tiered(1_050_000, 922_000, 272_000), defaults, 300_000)).toMatchObject({
+      ceiling: 300_000,
+      reason: "override",
+    })
+  })
+
+  test("leaves a model alone when its cap is off or the override is past its window", () => {
+    expect(plan(flat(1_000_000), defaults, "off")).not.toHaveProperty("input")
+    expect(plan(flat(1_000_000), defaults, "off")).toMatchObject({ ceiling: 850_000, reason: "off" })
+    expect(plan(flat(200_000), defaults, 300_000)).toMatchObject({ ceiling: 170_000, reason: "model" })
+  })
+})
+
+describe("inputFor", () => {
+  test("lands opencode's compaction point on the target, small or large", () => {
+    for (const target of [20_000, 50_000, 90_000, 91_000, 188_000, 260_000, 400_000, 777_777])
+      expect(Math.abs(ceiling(inputFor(target)) - target)).toBeLessThanOrEqual(1)
   })
 })
 
@@ -54,5 +77,37 @@ describe("readSettings", () => {
 
   test("accepts integer token counts", () => {
     expect(readSettings({ target: 300_000, tierMargin: 0 })).toEqual({ target: 300_000, tierMargin: 0 })
+  })
+})
+
+describe("readSaved", () => {
+  test("keeps valid values and drops the rest", () => {
+    expect(
+      readSaved({
+        target: 300_000,
+        tierMargin: "12k",
+        models: { openai: { "gpt-6.2-sol": 250_000, "gpt-6.2-astra": "off", broken: 5, other: "on" }, empty: {} },
+      }),
+    ).toEqual({ target: 300_000, models: { openai: { "gpt-6.2-sol": 250_000, "gpt-6.2-astra": "off" } } })
+    expect(readSaved([])).toEqual({})
+    expect(readSaved(null)).toEqual({})
+  })
+})
+
+describe("applyChanges", () => {
+  const saved = { target: 300_000, models: { openai: { "gpt-6.2-sol": 250_000 } } }
+
+  test("sets, keeps and removes values", () => {
+    expect(applyChanges(saved, { tierMargin: 8_000, models: { anthropic: { "claude-opus-5-5": "off" } } })).toEqual({
+      target: 300_000,
+      tierMargin: 8_000,
+      models: { openai: { "gpt-6.2-sol": 250_000 }, anthropic: { "claude-opus-5-5": "off" } },
+    })
+    expect(applyChanges(saved, { target: null, models: { openai: { "gpt-6.2-sol": null } } })).toEqual({})
+  })
+
+  test("does not change the settings it was given", () => {
+    applyChanges(saved, { models: { openai: { "gpt-6.2-sol": null } } })
+    expect(saved.models.openai["gpt-6.2-sol"]).toBe(250_000)
   })
 })
