@@ -1,0 +1,13 @@
+.context-cap-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.context-cap-field {
+  width: 96px;
+}
+
+.context-cap-search {
+  width: 200px;
+}

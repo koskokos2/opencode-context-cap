@@ -1,42 +1,66 @@
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
 import { Plugin, SettingsPage, Style } from "@opencode/plugin/gui"
 import { MIN_CEILING, type Changes, type Override } from "./cap.ts"
+import css from "./gui.css?inline"
 import { ContextCap, type CapRow, type CapState } from "./rpc.ts"
 import { formatTokens, parseOverride, parseTokens } from "./tokens.ts"
 
-const css = `
-.context-cap-control { display: flex; align-items: center; gap: 6px; }
-.context-cap-field { width: 96px; }
-.context-cap-search { width: 200px; }
-`
-
 export default Plugin.define({
+  i18n: {
+    en: {
+      title: "Context cap",
+      description:
+        "Where OpenCode starts automatic compaction for each model. Values accept 400k, 1.2m or 400000; leave a field empty to use the default.",
+      keywords: "context compaction compact cap limit window tokens",
+      unavailable: "OpenCode Desktop's own server isn't connected yet.",
+      failed: "The Context cap server plugin didn't answer: {{message}}",
+      reset: "Reset",
+      "defaults.section": "Defaults",
+      "defaults.footer": "Saved in {{file}}. Edits there apply without a restart.",
+      target: "Compaction point",
+      "target.description": "Compact once the context reaches this size. From your config: {{value}}.",
+      "target.search": "Context size at which automatic compaction starts.",
+      margin: "Price step margin",
+      "margin.description":
+        "For models that charge more past a context size, compact this far below that size. From your config: {{value}}.",
+      "margin.search": "Distance kept below a model's long-context price step.",
+      "models.section": "Models",
+      "models.footer": "Type a compaction point to override a model, or off to leave it at OpenCode's default.",
+      "models.find": "Find a model",
+      "models.findPlaceholder": "Name or provider",
+      "models.search": "See and override where each model compacts.",
+      "models.all": "Show all models",
+      "models.showingAll": "Showing every model.",
+      "models.showingCapped": "Showing models the plugin caps or you override.",
+      "models.none": "No models match.",
+      "model.label": "Compaction point for {{model}}",
+      "model.window": "window {{window}}",
+      "model.windowUnknown": "window unknown",
+      "reason.target": "compacts at {{at}} instead of {{native}}",
+      "reason.tier": "compacts at {{at}}, below the {{tier}} price step, instead of {{native}}",
+      "reason.override": "compacts at {{at}}, your override",
+      "reason.off": "cap off, compacts at {{at}}",
+      "reason.model": "compacts at {{at}}, already below the cap",
+      "reason.modelOverride": "compacts at {{at}}: the override is past the model's own compaction point",
+      "reason.unknown": "OpenCode doesn't compact it automatically",
+    },
+  },
   setup(ctx) {
     ctx.add(Style, css)
     ctx.add(SettingsPage, {
       id: "context-cap",
-      title: "Context cap",
       icon: "sliders",
-      entries: [
-        {
-          id: "context-cap-target",
-          title: "Compaction point",
-          description: "Context size at which automatic compaction starts",
-          keywords: "context compaction compact cap limit window tokens target",
-        },
-        {
-          id: "context-cap-margin",
-          title: "Price step margin",
-          description: "Distance kept below a model's long-context price step",
-          keywords: "price tier step margin long context cost",
-        },
-        {
-          id: "context-cap-models",
-          title: "Per-model compaction",
-          description: "See and override where each model compacts",
-          keywords: "model override compaction cap off window",
-        },
-      ],
+      get title() {
+        return ctx.t("title")
+      },
+      get entries() {
+        return [
+          { id: "context-cap", title: ctx.t("title"), description: ctx.t("description"), keywords: ctx.t("keywords") },
+          { id: "context-cap-target", title: ctx.t("target"), description: ctx.t("target.search") },
+          { id: "context-cap-margin", title: ctx.t("margin"), description: ctx.t("margin.search") },
+          { id: "context-cap-models", title: ctx.t("models.find"), description: ctx.t("models.search") },
+        ]
+      },
       render: () => <Page ctx={ctx} />,
     })
   },
@@ -46,6 +70,7 @@ type Context = Parameters<Plugin.Setup>[0]
 
 function Page(props: { ctx: Context }) {
   const ui = props.ctx.ui
+  const t = props.ctx.t
   const server = () =>
     props.ctx.servers
       .list()
@@ -59,13 +84,13 @@ function Page(props: { ctx: Context }) {
 
   const call = async (run: (rpc: ReturnType<typeof rpcOf>) => Promise<unknown>) => {
     const ref = server()
-    if (!ref) return setError("The desktop app's own server isn't connected yet.")
+    if (!ref) return setError(t("unavailable"))
     setBusy(true)
     try {
       setState((await run(rpcOf(ref.client))) as CapState)
       setError(undefined)
     } catch (cause) {
-      setError(`The context-cap server plugin didn't answer: ${describeError(cause)}`)
+      setError(t("failed", { message: describeError(cause) }))
     } finally {
       setBusy(false)
     }
@@ -86,26 +111,29 @@ function Page(props: { ctx: Context }) {
   })
 
   return (
-    <ui.SettingsLayout
-      title="Context cap"
-      description="Where opencode starts automatic compaction for each model. Values accept 400k, 1.2m or 400000; leave a field empty to use the default."
-    >
-      <Show when={error()}>{(message) => <ui.SettingsSection>{<ui.SettingsRow title={message()} />}</ui.SettingsSection>}</Show>
+    <ui.SettingsLayout title={t("title")} description={t("description")}>
+      <Show when={error()}>
+        {(message) => (
+          <ui.SettingsSection>
+            <ui.SettingsRow title={message()} />
+          </ui.SettingsSection>
+        )}
+      </Show>
       <Show when={state()}>
         {(current) => (
           <>
             <ui.SettingsSection
-              title="Defaults"
-              footer={<span>Saved in {current().file}. Edits there apply without a restart.</span>}
+              title={t("defaults.section")}
+              footer={<span>{t("defaults.footer", { file: current().file })}</span>}
             >
               <ui.SettingsRow
                 id="context-cap-target"
-                title="Compaction point"
-                description={`Compact once the context reaches this size. From your config: ${formatTokens(current().configured.target)}.`}
+                title={t("target")}
+                description={t("target.description", { value: formatTokens(current().configured.target) })}
               >
                 <TokenField
-                  ui={ui}
-                  label="Compaction point"
+                  ctx={props.ctx}
+                  label={t("target")}
                   value={current().saved.target}
                   placeholder={formatTokens(current().configured.target)}
                   parse={(text) => {
@@ -118,12 +146,12 @@ function Page(props: { ctx: Context }) {
               </ui.SettingsRow>
               <ui.SettingsRow
                 id="context-cap-margin"
-                title="Price step margin"
-                description={`For models that charge more past a context size, compact this far below that size. From your config: ${formatTokens(current().configured.tierMargin)}.`}
+                title={t("margin")}
+                description={t("margin.description", { value: formatTokens(current().configured.tierMargin) })}
               >
                 <TokenField
-                  ui={ui}
-                  label="Price step margin"
+                  ctx={props.ctx}
+                  label={t("margin")}
                   value={current().saved.tierMargin}
                   placeholder={formatTokens(current().configured.tierMargin)}
                   parse={parseTokens}
@@ -132,33 +160,30 @@ function Page(props: { ctx: Context }) {
                 />
               </ui.SettingsRow>
             </ui.SettingsSection>
-            <ui.SettingsSection
-              title="Models"
-              footer={<span>Type a compaction point to override a model, or off to leave it at opencode's default.</span>}
-            >
+            <ui.SettingsSection title={t("models.section")} footer={<span>{t("models.footer")}</span>}>
               <ui.SettingsRow
                 id="context-cap-models"
-                title="Find a model"
-                description={all() ? "Showing every model." : "Showing models the plugin caps or you override."}
+                title={t("models.find")}
+                description={all() ? t("models.showingAll") : t("models.showingCapped")}
               >
                 <div class="context-cap-control">
                   <ui.TextInput
                     class="context-cap-search"
                     type="search"
-                    label="Find a model"
-                    placeholder="Name or provider"
+                    label={t("models.find")}
+                    placeholder={t("models.findPlaceholder")}
                     value={query()}
                     onInput={setQuery}
                   />
-                  <ui.Switch label="Show all models" checked={all()} onChange={setAll} />
+                  <ui.Switch label={t("models.all")} checked={all()} onChange={setAll} />
                 </div>
               </ui.SettingsRow>
-              <For each={rows()} fallback={<ui.SettingsRow title="No models match." />}>
+              <For each={rows()} fallback={<ui.SettingsRow title={t("models.none")} />}>
                 {(row) => (
-                  <ui.SettingsRow title={row.name} description={describe(row)}>
+                  <ui.SettingsRow title={row.name} description={describe(t, row)}>
                     <TokenField
-                      ui={ui}
-                      label={`Compaction point for ${row.name}`}
+                      ctx={props.ctx}
+                      label={t("model.label", { model: row.name })}
                       value={row.override}
                       placeholder={row.ceiling ? formatTokens(row.ceiling) : "—"}
                       parse={parseOverride}
@@ -178,7 +203,7 @@ function Page(props: { ctx: Context }) {
 
 /** A token field that saves on Enter, with a reset button while it holds a saved value. */
 function TokenField<T extends Override>(props: {
-  ui: Context["ui"]
+  ctx: Context
   label: string
   value: T | undefined
   placeholder: string
@@ -186,6 +211,7 @@ function TokenField<T extends Override>(props: {
   disabled: boolean
   onSave: (value: T | null) => void
 }) {
+  const ui = props.ctx.ui
   const [draft, setDraft] = createSignal(show(props.value))
   createEffect(on(() => props.value, (value) => setDraft(show(value)), { defer: true }))
   const invalid = () => draft().trim() !== "" && props.parse(draft()) === undefined
@@ -196,7 +222,7 @@ function TokenField<T extends Override>(props: {
   }
   return (
     <div class="context-cap-control">
-      <props.ui.TextInput
+      <ui.TextInput
         class="context-cap-field"
         label={props.label}
         placeholder={props.placeholder}
@@ -207,35 +233,26 @@ function TokenField<T extends Override>(props: {
         onSubmit={submit}
       />
       <Show when={props.value !== undefined}>
-        <props.ui.Button size="small" variant="ghost-muted" disabled={props.disabled} onClick={() => props.onSave(null)}>
-          Reset
-        </props.ui.Button>
+        <ui.Button size="small" variant="ghost-muted" disabled={props.disabled} onClick={() => props.onSave(null)}>
+          {props.ctx.t("reset")}
+        </ui.Button>
       </Show>
     </div>
   )
 }
 
-function describe(row: CapRow) {
-  const window = row.window ? `window ${formatTokens(row.window)}` : "window unknown"
-  const head = `${row.providerID} · ${window}`
-  const native = formatTokens(row.native)
-  const at = formatTokens(row.ceiling)
-  switch (row.reason) {
-    case "target":
-      return `${head} · compacts at ${at} instead of ${native}`
-    case "tier":
-      return `${head} · compacts at ${at}, below the ${formatTokens(row.tier ?? 0)} price step, instead of ${native}`
-    case "override":
-      return `${head} · compacts at ${at}, your override`
-    case "off":
-      return `${head} · cap off, compacts at ${at}`
-    case "model":
-      return row.override === undefined
-        ? `${head} · compacts at ${at}, already below the cap`
-        : `${head} · compacts at ${at}: the override is past the model's own compaction point`
-    case "unknown":
-      return `${head} · opencode doesn't compact it automatically`
+function describe(t: Context["t"], row: CapRow) {
+  const window = row.window
+    ? t("model.window", { window: formatTokens(row.window) })
+    : t("model.windowUnknown")
+  const values = {
+    at: formatTokens(row.ceiling),
+    native: formatTokens(row.native),
+    tier: formatTokens(row.tier ?? 0),
   }
+  const reason =
+    row.reason === "model" && row.override !== undefined ? "reason.modelOverride" : `reason.${row.reason}`
+  return `${row.providerID} · ${window} · ${t(reason, values)}`
 }
 
 function show(value: Override | undefined) {

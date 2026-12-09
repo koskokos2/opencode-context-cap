@@ -1,56 +1,49 @@
-# opencode-context-cap
+# Context cap
 
 An OpenCode plugin that starts automatic compaction at a fixed context size instead of near the end of a model's window.
 
 Models with a 1M-token window would otherwise run until roughly 850k tokens before OpenCode compacts. Long prompts cost more, are slower, and tend to recall worse, so this plugin compacts at 400k by default. It applies the rule to every available model, so a model released tomorrow is covered without editing any config.
 
-## What it does
-
-For each model, the plugin lowers `limit.input` so that OpenCode's default compaction trigger (the input window minus 15%) lands on the target:
-
-- A model with a single price compacts at `target` (400k by default).
-- A model whose price rises past a context size, such as OpenAI models that charge more above 272k, compacts `tierMargin` below that step (260k by default). The step is read from the model catalog's pricing.
-- A model whose window already compacts before the target is left alone.
-- A model you override compacts where you say, or keeps OpenCode's default when you turn its cap off.
+Open **Settings → Context cap** in OpenCode Desktop to see where each model compacts and to override it.
 
 ## Install
 
-Add the plugin's folder to `plugins` in your OpenCode config:
+With the [OpenCode V2 CLI](https://opencode.ai/docs/#cli), run:
 
-```jsonc
-{
-  "plugins": ["/path/to/opencode-context-cap"],
-}
+```sh
+opencode plugin add github:koskokos2/opencode-context-cap
 ```
 
-Or with options:
+OpenCode installs the plugin from GitHub and adds it to your global config. The desktop bundle is included, so there's no build step. Restart the OpenCode background service so it loads the plugin.
 
-```jsonc
-{
-  "plugins": [
-    {
-      "package": "/path/to/opencode-context-cap",
-      "options": { "target": 400000, "tierMargin": 12000 },
-    },
-  ],
-}
-```
+Keep the plugin in your global config, `~/.config/opencode/opencode.json(c)`. OpenCode Desktop reads its settings page only from there.
 
-Restart the OpenCode background service so it loads the plugin. The server plugin has no runtime dependencies, and the desktop settings page ships prebuilt in `dist/`.
+If you're switching from a local checkout, remove its path from `plugins` in your global config before running the command.
 
-## Settings page
+To update later, run `opencode plugin update`.
 
-In the desktop app, Settings › Context cap shows where each model compacts and why: the plugin's target, a price step, your override, or the model's own window. It lists the models the plugin changes or you override; switch on Show all models to see the rest.
+## How it works
+
+For each model, the plugin lowers `limit.input` so that OpenCode's default compaction trigger, the input window minus 15%, lands where it should:
+
+| Model | Compacts at |
+| --- | --- |
+| A single price at every context size | The target, 400k by default. |
+| A higher price past a context size, such as OpenAI models above 272k | The margin below that price step, 12k by default, so 260k. The step comes from the model catalog's pricing. |
+| A window that already compacts before the target | OpenCode's default. The plugin leaves it alone. |
+| Overridden on the settings page | Where you set it, or OpenCode's default when you turn its cap off. |
+
+## Settings
+
+**Settings → Context cap** lists the models the plugin changes or you override, with where each one compacts and why. Switch on **Show all models** to see the rest.
 
 - Change the compaction point or the price step margin for every model. Leave a field empty to use the value from your config.
-- Type a compaction point next to a model to override it, or `off` to leave that model at OpenCode's default. Press Enter to save, or Reset to go back to the automatic value.
+- Type a compaction point next to a model to override it, or `off` to leave that model at OpenCode's default. Press Enter to save, or **Reset** to go back to the automatic value.
 - Values accept `400k`, `1.2m` or `400000`. A compaction point must be at least 20k.
 
 Changes apply at once, without a restart.
 
-## Settings file
-
-The settings page writes `~/.config/opencode/context-cap.json` (under `$XDG_CONFIG_HOME` when set). You can edit it by hand; the plugin picks up changes without a restart. Values in it replace the plugin options:
+The page saves to `~/.config/opencode/context-cap.json`, or under `$XDG_CONFIG_HOME` when it's set. You can edit the file by hand, and the plugin picks up the change without a restart. Values in it replace the plugin options:
 
 ```json
 {
@@ -61,24 +54,40 @@ The settings page writes `~/.config/opencode/context-cap.json` (under `$XDG_CONF
 }
 ```
 
-Models are keyed by provider ID, then model ID, as `opencode models` lists them (`provider/model`). Set the `file` option to keep the file elsewhere.
+Models are keyed by provider ID, then model ID, as `opencode models` lists them (`provider/model`).
 
-## Options
+### Options
 
-| Option       | Default                               | Meaning                                                              |
-| ------------ | ------------------------------------- | -------------------------------------------------------------------- |
-| `target`     | `400000`                              | Context size, in tokens, at which compaction starts. At least 20000. |
-| `tierMargin` | `12000`                               | Distance kept below a model's first context price step.              |
-| `file`       | `~/.config/opencode/context-cap.json` | The settings file the settings page edits.                           |
+To set defaults in your config instead, replace the plugin's entry in `plugins` with an object:
 
-## Things to know
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:koskokos2/opencode-context-cap",
+      "options": { "target": 400000, "tierMargin": 12000 },
+    },
+  ],
+}
+```
 
-- Leave `compaction.buffer` unset. The plugin's numbers assume OpenCode's default 15% reserve; a buffer replaces it, and compaction then happens elsewhere.
-- A per-model `limit` in your OpenCode config is applied after plugins, so it still wins for that model. The settings page doesn't see it; use the page's override instead.
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `target` | `400000` | Context size, in tokens, at which compaction starts. At least 20000. |
+| `tierMargin` | `12000` | Distance kept below a model's first context price step. |
+| `file` | `~/.config/opencode/context-cap.json` | The settings file the settings page edits. |
+
+## Limitations
+
+- The numbers assume OpenCode's default 15% reserve. Leave `compaction.buffer` unset: a buffer replaces the reserve, and compaction then happens elsewhere.
+- A per-model `limit` in your OpenCode config is applied after plugins, so it still wins for that model, and the settings page doesn't show it. Use the page's overrides instead.
 - The context meter shows the capped window, so a 1M model reads as about 470k.
 - OpenCode starts writing a background summary up to 60k tokens before the compaction point.
+- A model's price step is found only if its provider passes through the catalog's pricing. A provider that doesn't is capped at the target; override it on the settings page.
 
 ## Development
+
+For a local checkout, add its absolute path to `plugins` in your global `opencode.json(c)` and use [Bun](https://bun.sh/) to install dependencies and build:
 
 ```sh
 bun install
@@ -87,4 +96,4 @@ bun run typecheck
 bun run build
 ```
 
-`bun run build` writes `dist/gui-experimental.cjs`, the settings page bundle. Commit it with GUI changes.
+Rebuild `dist/gui-experimental.cjs` after GUI changes, and commit it.
