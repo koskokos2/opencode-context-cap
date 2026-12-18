@@ -33,14 +33,18 @@ export interface Changes {
  * - `tier`: below the model's first context price step.
  * - `override`: the user's per-model value.
  * - `off`: the user turned the cap off for this model.
- * - `model`: the model's own window already compacts sooner.
+ * - `opencode`: an earlier OpenCode transform already lowered the window.
+ * - `config`: a later limit took precedence.
+ * - `model`: the requested point equals the current threshold or exceeds the provider window.
  * - `unknown`: the model reports no window.
  */
-export type Reason = "target" | "tier" | "override" | "off" | "model" | "unknown"
+export type Reason = "target" | "tier" | "override" | "off" | "opencode" | "config" | "model" | "unknown"
 
 export interface Plan {
   /** The model's input window before this plugin, or 0 when unknown. */
   readonly window: number
+  /** Original provider window when OpenCode already reduced it. */
+  readonly original?: number
   /** The context size at which the model's price first rises. */
   readonly tier?: number
   /** Where opencode would compact without this plugin, or 0 when unknown. */
@@ -49,6 +53,8 @@ export interface Plan {
   readonly ceiling: number
   /** The `limit.input` the plugin sets; undefined leaves the model unchanged. */
   readonly input?: number
+  /** Total window needed to restore space for the input and reply after an earlier cap. */
+  readonly context?: number
   readonly reason: Reason
 }
 
@@ -80,24 +86,42 @@ export interface Limit {
 
 /** The parts of `Model.Info` the cap depends on. */
 export interface Sizing {
-  readonly limit: Pick<Model.Info["limit"], "context" | "input">
+  readonly limit: Pick<Model.Info["limit"], "context" | "input"> & { readonly output?: number }
   readonly cost: readonly { readonly tier?: { readonly size: number } }[]
 }
 
-export function plan(model: Sizing, settings: Settings, override?: Override): Plan {
+export function plan(model: Sizing, settings: Settings, override?: Override, source?: Limit): Plan {
   const window = inputWindow(model.limit)
   const tiers = model.cost.flatMap((cost) => (cost.tier ? [cost.tier.size] : []))
   const tier = tiers.length > 0 ? Math.min(...tiers) : undefined
-  const priced = tier === undefined ? {} : { tier }
-  if (!window) return { window: 0, ...priced, native: 0, ceiling: 0, reason: "unknown" }
+  const original = source && inputWindow(source)
   const native = ceiling(window)
-  if (override === "off") return { window, ...priced, native, ceiling: native, reason: "off" }
+  const base = {
+    window,
+    native,
+    ceiling: native,
+    ...(tier !== undefined && { tier }),
+    ...(original && original > window && { original }),
+  }
+  if (!window) return { ...base, reason: "unknown" }
+  if (override === "off") return { ...base, reason: "off" }
+  if (base.original && override === undefined) return { ...base, reason: "opencode" }
   const belowTier = tier === undefined ? Number.POSITIVE_INFINITY : tier - settings.tierMargin
   const wanted = override ?? Math.min(settings.target, belowTier)
   const reason = override !== undefined ? "override" : wanted === settings.target ? "target" : "tier"
   const input = wanted >= MIN_CEILING ? inputFor(wanted) : window
-  if (input >= window) return { window, ...priced, native, ceiling: native, reason: "model" }
-  return { window, ...priced, native, ceiling: ceiling(input), input, reason }
+  if (override !== undefined && base.original && wanted > native && wanted <= ceiling(base.original)) {
+    // Earlier transforms can shrink both limits. Restore only the requested
+    // input plus the existing reply allowance, bounded by the provider.
+    const raised = Math.min(input, base.original)
+    const context = Math.min(source?.context || base.original, raised + (model.limit.output ?? 0))
+    return {
+      ...base, reason, input: raised, ceiling: ceiling(raised),
+      ...(model.limit.context && context > model.limit.context && { context }),
+    }
+  }
+  if (input >= window || ceiling(input) >= native) return { ...base, reason: "model" }
+  return { ...base, ceiling: ceiling(input), input, reason }
 }
 
 /** The largest prompt a model takes, or 0 when unknown. The context window also holds the reply, so it caps the input. */

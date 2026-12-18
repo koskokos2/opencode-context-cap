@@ -8,6 +8,11 @@ export function formatTokens(tokens: number) {
   return String(tokens)
 }
 
+/** Keep the exact threshold visible, including the fractional k in e.g. 367.2k. */
+export function formatPoint(tokens: number) {
+  return tokens >= 1_000 ? `${tokens / 1_000}k` : String(tokens)
+}
+
 /** Reads `400k`, `1.2m`, `400000` or `400_000` as a token count; undefined when it isn't one. */
 export function parseTokens(text: string) {
   const match = text

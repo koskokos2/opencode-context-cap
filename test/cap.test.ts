@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { applyChanges, ceiling, compactionPoint, defaults, inputFor, plan, readSaved, readSettings, type Sizing } from "../src/cap.ts"
+import { activeRows, meterCaps } from "../src/rpc.ts"
 
 const flat = (context: number, input?: number): Sizing => ({ limit: { context, input }, cost: [{}] })
 
@@ -9,6 +10,60 @@ const tiered = (context: number, input: number, ...tiers: number[]): Sizing => (
 })
 
 describe("plan", () => {
+  test("defers to earlier GPT and Claude caps even with a lower fallback or price step", () => {
+    const settings = { ...defaults, target: 150_000 }
+    for (const [model, source, point] of [
+      [flat(400_000, 272_000), { context: 1_050_000, input: 922_000 }, 231_200],
+      [tiered(628_000, 500_000, 272_000), { context: 1_050_000, input: 922_000 }, 425_000],
+      [flat(432_000), { context: 1_000_000 }, 367_200],
+    ] as const) {
+      const result = plan(model, settings, undefined, source)
+      expect(result).toMatchObject({ reason: "opencode", native: point, ceiling: point })
+      expect(result.input).toBeUndefined()
+    }
+  })
+
+  test("only an explicit per-model override can raise an existing cap", () => {
+    const model = flat(628_000, 500_000)
+    const source = { context: 1_050_000, input: 922_000 }
+    expect(plan(model, defaults, 300_000, source)).toMatchObject({
+      reason: "override", original: 922_000, window: 500_000, native: 425_000, ceiling: 300_000,
+    })
+    expect(plan(model, defaults, 600_000, source)).toMatchObject({
+      reason: "override", original: 922_000, window: 500_000, ceiling: 600_000, input: 705_882,
+    })
+    for (const override of ["off", 425_000, 900_000] as const) {
+      expect(plan(model, defaults, override, source).input).toBeUndefined()
+    }
+    expect(plan(model, defaults, undefined, model.limit).reason).toBe("target")
+  })
+
+  test("raising a reduced window restores room for the reply and updates the meter", () => {
+    const model = { limit: { input: 272_000, context: 400_000, output: 128_000 }, cost: [] }
+    const source = { input: 922_000, context: 1_050_000 }
+    const raised = plan(model, defaults, 425_000, source)
+    expect(raised).toMatchObject({
+      window: 272_000, original: 922_000, input: 500_000, context: 628_000,
+      native: 231_200, ceiling: 425_000, reason: "override",
+    })
+    const row = { ...raised, providerID: "example", modelID: "large", name: "Large" }
+    const catalog = (context: number) => [{ providerID: "example", id: "large", limit: { input: 500_000, context } }]
+    expect(meterCaps(activeRows([row], catalog(628_000)))).toEqual([
+      { providerID: "example", modelID: "large", input: 500_000 },
+    ])
+    const overridden = activeRows([row], catalog(400_000))
+    expect(overridden[0]).toMatchObject({ reason: "config", ceiling: 340_000 })
+    expect(overridden[0]).not.toHaveProperty("context")
+    expect(meterCaps(overridden)).toEqual([])
+    expect(plan(model, defaults, 425_000)).not.toHaveProperty("input")
+    expect(plan(model, defaults, 425_000, { context: 450_000, input: 922_000 })).not.toHaveProperty("input")
+    expect(plan(model, defaults, 425_000, { context: 510_000 })).toMatchObject({ input: 500_000, context: 510_000 })
+    expect(plan(model, defaults, 783_700, source)).toMatchObject({ input: 922_000, context: 1_050_000 })
+    expect(plan(model, defaults, 783_701, source)).not.toHaveProperty("input")
+    expect(plan(model, defaults, 200_000, source)).not.toHaveProperty("context")
+    expect(plan(flat(1_050_000, 272_000), defaults, 425_000, source)).not.toHaveProperty("context")
+  })
+
   test("caps a 1M model with flat pricing so it compacts at the target", () => {
     expect(plan(flat(1_000_000), defaults)).toStrictEqual({
       window: 1_000_000,
@@ -57,6 +112,34 @@ describe("plan", () => {
     expect(plan(flat(1_000_000), defaults, "off")).not.toHaveProperty("input")
     expect(plan(flat(1_000_000), defaults, "off")).toMatchObject({ ceiling: 850_000, reason: "off" })
     expect(plan(flat(200_000), defaults, 300_000)).toMatchObject({ ceiling: 170_000, reason: "model" })
+  })
+})
+
+describe("active caps", () => {
+  test("the meter only gets caps still in effect for the final chat catalog", () => {
+    const large = flat(1_000_000)
+    const base = { name: "Large", modelID: "large" }
+    const plans = [
+      { ...base, providerID: "fallback", ...plan(large, defaults) },
+      { ...base, providerID: "config", ...plan(large, defaults) },
+      { ...base, providerID: "hidden", ...plan(large, defaults) },
+      { ...base, providerID: "native", ...plan(flat(432_000), defaults, undefined, large.limit) },
+      { ...base, providerID: "custom", ...plan(flat(432_000), defaults, 250_000, large.limit) },
+      { ...base, providerID: "off", ...plan(large, defaults, "off") },
+    ]
+    const rows = activeRows(plans, [
+      { providerID: "fallback", id: "large", limit: { context: 1_000_000, input: 470_588 } },
+      { providerID: "config", id: "large", limit: { context: 200_000, input: 470_588 } },
+      { providerID: "native", id: "large", limit: { context: 432_000 } },
+      { providerID: "custom", id: "large", limit: { context: 432_000, input: 294_118 } },
+      { providerID: "off", id: "large", limit: large.limit },
+    ])
+    expect(rows).toHaveLength(5)
+    expect(rows[1]).toMatchObject({ reason: "config", window: 200_000, ceiling: 170_000 })
+    expect(meterCaps(rows)).toEqual([
+      { providerID: "fallback", modelID: "large", input: 470_588 },
+      { providerID: "custom", modelID: "large", input: 294_118 },
+    ])
   })
 })
 

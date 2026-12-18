@@ -1,22 +1,22 @@
 # Context cap
 
-An OpenCode plugin that starts automatic compaction at a fixed context size instead of near the end of a model's window.
+Context cap keeps OpenCode's built-in limits by default, adds a fallback for large windows, and lets you move compaction earlier or later for individual models.
 
-Models with a 1M-token window would otherwise run until roughly 850k tokens before OpenCode compacts. Long prompts cost more, are slower, and tend to recall worse, so this plugin compacts at 400k by default. It applies the rule to every available model, so a model released tomorrow is covered without editing any config.
+An uncapped 1M-token window would run until roughly 850k tokens before OpenCode compacts. Context cap brings that down to 400k by default. If OpenCode already reduced the window, its limit wins even when the fallback is lower.
 
 Open **Settings → Context cap** in OpenCode Desktop to see where each model compacts and to override it.
 
-The session header gets a small square beside OpenCode's context usage. It fills from the bottom as the session approaches its compaction point, and is full when automatic compaction starts. Hover it to see the tokens used and where compaction starts.
+On Desktop 2.6, a second context ring appears in the session header **only when Context cap changes the limit**. It fills as the session approaches compaction and is green in the default themes. Hover for the token count and threshold. Models using OpenCode's defaults keep just the native context ring.
 
 ## Install
 
-With the [OpenCode V2 CLI](https://opencode.ai/docs/#cli), run:
+**OpenCode 2.6:** With the [OpenCode V2 CLI](https://opencode.ai/docs/#cli), run:
 
 ```sh
 opencode plugin add github:koskokos2/opencode-context-cap#main
 ```
 
-OpenCode installs the plugin from GitHub and adds it to your global config. The desktop bundle is included, so there's no build step. Restart the OpenCode background service so it loads the plugin.
+OpenCode installs the plugin from GitHub and adds it to your global config. There's no build step. Approve **Context cap** in Desktop when prompted. The [GUI](https://opencode.ai/docs/build/plugins/gui) needs `server-write` to read and save settings through the plugin's RPC. You can enable or reload it under **Settings → Extensions → Plugins**.
 
 Keep the plugin in your global config, `~/.config/opencode/opencode.json(c)`. OpenCode Desktop reads its settings page only from there.
 
@@ -24,25 +24,43 @@ If you're switching from a local checkout, remove its path from `plugins` in you
 
 Because the command follows `main`, OpenCode checks for a new version on startup and every 24 hours, then installs and reloads it. If an update fails to load, the previous version keeps running. Installed without `#main`? Then it stays on that version until you run `opencode plugin update`. To get automatic updates, run `opencode plugin remove github:koskokos2/opencode-context-cap` and add it again with the command above.
 
+### OpenCode 2.5
+
+Desktop 2.5 requires a SolidJS bundle and 2.6 requires a Psychoscript manifest at the same package export. The server cap works on both versions. **For the current features on Desktop 2.5**, use the `dist` directory of a [local checkout](#development).
+
+To stay on the previous version instead, replace `#main` in your existing plugin entry with `#91087514c8aec4c58732184de370d1255bcb113a`, or for a fresh install run:
+
+```sh
+opencode plugin add github:koskokos2/opencode-context-cap#91087514c8aec4c58732184de370d1255bcb113a
+```
+
+That revision predates automatic detection of built-in caps and the conditional meter. Switch back to `#main` when upgrading to 2.6. Both versions use the same `context-cap.json`.
+
 ## How it works
 
-For each model, the plugin lowers `limit.input` so that OpenCode's default compaction trigger, the input window minus 15%, lands where it should:
+The plugin compares each provider's original input window with the window after OpenCode's earlier model transforms. If the window shrank, the plugin skips both the fallback and the price margin. This works across providers and also respects earlier third-party caps. If a built-in cap is disabled or doesn't apply, the fallback takes over.
+
+With OpenCode's default reserve, these are typical compaction points:
 
 | Model | Compacts at |
 | --- | --- |
-| A single price at every context size | The target, 400k by default. |
-| A higher price past a context size, such as OpenAI models above 272k | The margin below that price step, 12k by default, so 260k. The step comes from the model catalog's pricing. |
+| Claude with OpenCode's 432k window | 367.2k |
+| [ChatGPT](https://opencode.ai/docs/providers#context-limits) with a 272k or 500k input limit | 231.2k or 425k |
+| Uncapped 1M model with flat pricing | The fallback, 400k by default. |
+| Uncapped model with a price step at 272k | The earlier of the fallback and the price step minus the margin (12k by default), so 260k. |
 | A window that already compacts before the target | OpenCode's default. The plugin leaves it alone. |
-| Overridden on the settings page | Where you set it, or OpenCode's default when you turn its cap off. |
+| Per-model override | The requested point, up to the provider's original input window minus the reserve. `off` restores OpenCode's default and hides the compaction meter. |
 
 ## Settings
 
-**Settings → Context cap** lists the models the plugin changes or you override, with where each one compacts and why. Switch on **Show all models** to see the rest.
+**Settings → Context cap** lists available chat models and where each compacts. For example, **OpenCode: 922k → 500k** shows the original and reduced input windows. Turn off **Show all models** to see just the models the plugin changes or you override.
 
-- Change the compaction point or the price step margin for every model. Leave a field empty to use the value from your config.
+- Change the fallback compaction point or the price step margin for models without an existing cap. Leave a field empty to use the value from your config.
 - Type a compaction point next to a model to override it, or `off` to leave that model at OpenCode's default. Press Enter to save, or **Reset** to go back to the automatic value.
+- For example, enter `425k` on Astra to raise the default 231.2k threshold. With the default 15% buffer this needs 500k input tokens and a 628k total window including 128k for output. Larger requests can use more of your plan or cross a price tier. A previously saved higher override can now take effect.
+- Only an explicit model override can raise an earlier cap. If the provider's original window is unknown or too small, the existing limit stays in effect. A later limit in OpenCode's configuration still takes precedence.
 - Values accept `400k`, `1.2m` or `400000`. A compaction point must be at least 20k.
-- Switch off **Compaction meter** to hide the square from the session header.
+- Switch off **Compaction meter** to hide the extra ring from the session header.
 
 Changes apply at once, without a restart.
 
@@ -82,15 +100,15 @@ To set defaults in your config instead, replace the plugin's entry in `plugins` 
 
 ## Limitations
 
-- The numbers assume OpenCode's default 15% reserve. Leave `compaction.buffer` unset: a buffer replaces the reserve, and compaction then happens elsewhere.
-- A per-model `limit` in your OpenCode config is applied after plugins, so it still wins for that model, and the settings page doesn't show it. Use the page's overrides instead.
-- OpenCode's own context meter measures against the capped window, so a 1M model reads as about 470k and compaction starts at about 85%. The compaction meter measures against the compaction point instead.
+- Targets are converted to `limit.input` using OpenCode's default reserve. A custom `compaction.buffer` shifts the actual threshold. The meter uses the session's buffer and hides when automatic compaction is disabled. Desktop 2.6 settings use the local server's config; individual projects can differ.
+- A per-model `limit` in your OpenCode config is applied after plugins. If it changes the effective window, the settings page reports that another limit took precedence and the compaction meter stays hidden.
+- Desktop 2.6.4's native ring measures against `limit.context`. The Context panel shows the input window and marks the compaction point. The compaction ring measures progress to that point. For example, at 212.5k tokens with a 425k threshold and a 628k total window, the native ring is 34% full and the compaction ring is 50% full.
 - OpenCode starts writing a background summary up to 60k tokens before the compaction point.
-- A model's price step is found only if its provider passes through the catalog's pricing. A provider that doesn't is capped at the target; override it on the settings page.
+- Price protection requires catalog pricing and applies only to the fallback. A built-in cap can be above a price step, including for some direct OpenAI API models. Set a lower per-model override if needed.
 
 ## Development
 
-For a local checkout, add its absolute path to `plugins` in your global `opencode.json(c)` and use [Bun](https://bun.sh/) to install dependencies and build:
+For a local checkout, use the repository's absolute path on 2.6 or its `dist` directory on 2.5. Put just one of those paths in `plugins` in your global `opencode.json(c)`. Use [Bun](https://bun.sh/) 1.4.5 to install dependencies and build:
 
 ```sh
 bun install
@@ -99,4 +117,4 @@ bun run typecheck
 bun run build:gui
 ```
 
-Rebuild `dist/gui-experimental.cjs` after GUI changes, and commit it. Don't add a `build`, `prepare`, `prepack` or install-lifecycle script: npm runs those when installing from Git, and that step fails under `opencode plugin add`.
+Desktop 2.6 loads `gui/plugin.toml` and the CommonJS files in `gui/` directly. `bun run build:gui` regenerates `gui/shared.js` from the shared token and compaction helpers and rebuilds the 2.5 bundle `dist/gui-experimental.cjs`. Commit both generated files when they change. Don't add a `build`, `prepare`, `prepack` or install-lifecycle script: npm runs those when installing from Git, and that step fails under `opencode plugin add`.

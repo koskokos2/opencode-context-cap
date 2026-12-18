@@ -1,0 +1,10 @@
+#:schema ../node_modules/@opencode/plugin-rune/gui-experimental/plugin.schema.json
+id = "context-cap"
+name = "Context cap"
+version = "0.2.0"
+contract = "1.20"
+description = "Set automatic compaction points and see progress in the session header."
+capabilities = ["server-write"]
+
+[[stores]]
+name = "meter"

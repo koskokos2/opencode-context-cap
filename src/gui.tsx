@@ -5,7 +5,7 @@ import { MIN_CEILING, type Changes, type Override } from "./cap.ts"
 import css from "./gui.css?inline"
 import { CompactionMeter } from "./meter.tsx"
 import { ContextCap, type CapRow, type CapState } from "./rpc.ts"
-import { formatTokens, parseOverride, parseTokens } from "./tokens.ts"
+import { formatPoint, formatTokens, parseOverride, parseTokens } from "./tokens.ts"
 
 const Prefs = Schema.Struct({ meter: Schema.Boolean })
 
@@ -23,11 +23,11 @@ export default Plugin.define({
       "defaults.section": "Defaults",
       "defaults.footer": "Saved in {{file}}. Edits there apply without a restart.",
       target: "Compaction point",
-      "target.description": "Compact once the context reaches this size. From your config: {{value}}.",
+      "target.description": "Fallback for models without an OpenCode cap. Default: {{value}}.",
       "target.search": "Context size at which automatic compaction starts.",
       margin: "Price step margin",
       "margin.description":
-        "For models that charge more past a context size, compact this far below that size. From your config: {{value}}.",
+        "Keep the fallback this far below the first price increase. Default: {{value}}.",
       "margin.search": "Distance kept below a model's long-context price step.",
       "models.section": "Models",
       "models.footer": "Type a compaction point to override a model, or off to leave it at OpenCode's default.",
@@ -40,18 +40,21 @@ export default Plugin.define({
       "models.none": "No models match.",
       "model.label": "Compaction point for {{model}}",
       "model.window": "window {{window}}",
+      "model.reduced": "OpenCode: {{original}} → {{window}}",
       "model.windowUnknown": "window unknown",
-      "reason.target": "compacts at {{at}} instead of {{native}}",
+      "reason.target": "Context cap: {{at}} instead of {{native}}",
+      "reason.opencode": "compacts at {{at}}",
+      "reason.config": "another limit takes precedence, compacts at {{at}}",
       "reason.tier": "compacts at {{at}}, below the {{tier}} price step, instead of {{native}}",
-      "reason.override": "compacts at {{at}}, your override",
+      "reason.override": "your override: {{at}} instead of {{native}}",
       "reason.off": "cap off, compacts at {{at}}",
-      "reason.model": "compacts at {{at}}, already below the cap",
-      "reason.modelOverride": "compacts at {{at}}: the override is past the model's own compaction point",
+      "reason.model": "compacts at {{at}}, model default",
+      "reason.modelOverride": "compacts at {{at}}, override matches the current limit or exceeds the provider maximum",
       "reason.unknown": "OpenCode doesn't compact it automatically",
       "header.section": "Session header",
       meter: "Compaction meter",
       "meter.description":
-        "Show a square beside the context usage that fills from the bottom as the session nears its compaction point.",
+        "Show progress toward compaction when Context cap changes the model’s limit.",
       "meter.search": "Show progress toward automatic compaction in the session header.",
       "meter.tooltip": "{{used}} of {{point}} before compaction ({{percent}}%)",
     },
@@ -109,7 +112,7 @@ function Page(props: { ctx: Context; meter: boolean; onMeter: (meter: boolean) =
   const [error, setError] = createSignal<string>()
   const [busy, setBusy] = createSignal(false)
   const [query, setQuery] = createSignal("")
-  const [all, setAll] = createSignal(false)
+  const [all, setAll] = createSignal(true)
 
   const call = async (run: (rpc: ReturnType<typeof rpcOf>) => Promise<unknown>) => {
     const ref = server()
@@ -222,7 +225,7 @@ function Page(props: { ctx: Context; meter: boolean; onMeter: (meter: boolean) =
                       ctx={props.ctx}
                       label={t("model.label", { model: row.name })}
                       value={row.override}
-                      placeholder={row.ceiling ? formatTokens(row.ceiling) : "—"}
+                      placeholder={row.ceiling ? formatPoint(row.ceiling) : "—"}
                       parse={parseOverride}
                       disabled={busy() || row.reason === "unknown"}
                       onSave={(value) => save({ models: { [row.providerID]: { [row.modelID]: value } } })}
@@ -279,12 +282,12 @@ function TokenField<T extends Override>(props: {
 }
 
 function describe(t: Context["t"], row: CapRow) {
-  const window = row.window
-    ? t("model.window", { window: formatTokens(row.window) })
-    : t("model.windowUnknown")
+  const window = row.original && row.reason !== "config"
+    ? t("model.reduced", { original: formatTokens(row.original), window: formatTokens(row.window) })
+    : row.window ? t("model.window", { window: formatTokens(row.window) }) : t("model.windowUnknown")
   const values = {
-    at: formatTokens(row.ceiling),
-    native: formatTokens(row.native),
+    at: formatPoint(row.ceiling),
+    native: formatPoint(row.native),
     tier: formatTokens(row.tier ?? 0),
   }
   const reason =

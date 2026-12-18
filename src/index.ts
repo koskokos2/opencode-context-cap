@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { applyChanges, effective, plan, readSettings, type Changes, type Saved } from "./cap.ts"
-import { ContextCap, type CapRow, type CapState } from "./rpc.ts"
+import { activeRows, ContextCap, meterCaps, type CapRow, type CapState } from "./rpc.ts"
 import { loadSettings, saveSettings, settingsPath, watchSettings } from "./settings.ts"
 
 const plugin: Plugin.Plugin = {
@@ -15,10 +15,13 @@ const plugin: Plugin.Plugin = {
       const settings = effective(configured, saved)
       models = editor.list().flatMap((model) => {
         const override = saved.models?.[model.providerID]?.[model.id]
-        const result = plan(model, settings, override)
+        // Provider definitions precede all model transforms, including OpenCode's own caps.
+        const source = editor.provider.get(model.providerID)?.models.get(model.id)
+        const result = plan(model, settings, override, source?.limit)
         if (result.input !== undefined)
           editor.update(model.providerID, model.id, (draft) => {
             draft.limit.input = result.input
+            if (result.context !== undefined) draft.limit.context = result.context
           })
         if (!model.enabled) return []
         return [
@@ -41,18 +44,24 @@ const plugin: Plugin.Plugin = {
       })
     })
 
-    const state = (): CapState => ({
+    const rows = async () => {
+      // A list read replays invalidated transforms before we inspect their plans.
+      const catalog = await ctx.model.list()
+      return activeRows(models, catalog.data)
+    }
+    const state = async (): Promise<CapState> => ({
       file,
       configured,
       saved: {
         ...(saved.target !== undefined && { target: saved.target }),
         ...(saved.tierMargin !== undefined && { tierMargin: saved.tierMargin }),
       },
-      models,
+      models: await rows(),
     })
 
     const registration = await ctx.rpc.register(ContextCap, {
-      state: async () => state(),
+      state,
+      meter: async () => ({ caps: meterCaps(await rows()) }),
       save: async (input) => {
         saved = applyChanges(saved, input as Changes)
         await saveSettings(file, saved)

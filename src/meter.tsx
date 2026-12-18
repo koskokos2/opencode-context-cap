@@ -1,8 +1,9 @@
-import { createEffect, createMemo, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { lastAssistantWithUsage } from "@opencode/client/solid"
 import type { MountedSession, Plugin } from "@opencode/plugin/gui"
 import { compactionPoint } from "./cap.ts"
-import { formatTokens } from "./tokens.ts"
+import { ContextCap, type MeterCap } from "./rpc.ts"
+import { formatPoint, formatTokens } from "./tokens.ts"
 
 const SIZE = 16
 // The app's context usage ring draws a 1.5 stroke in a 14-unit box shown at 16px; the same weight here.
@@ -13,12 +14,30 @@ const INNER = SIZE - 2 * INSET
 
 /** How far the session's context is toward where automatic compaction starts, or undefined when it never starts. */
 export function compactionProgress(session: () => MountedSession) {
+  const [caps, setCaps] = createSignal<MeterCap[]>([])
   // The app's own context meter loads these lists too; a header that renders first loads them itself.
   createEffect(() => {
     if (!session().server.connected) return
     const [data, ref] = [session().server.data, location(session())]
     if (!data.location.model.list(ref)) void data.location.model.sync(ref).catch(() => undefined)
     if (!data.location.config.list(ref)) void data.location.config.sync(ref).catch(() => undefined)
+  })
+
+  createEffect(() => {
+    setCaps([])
+    const { server } = session()
+    const ref = location(session())
+    if (!server.connected || !server.data.location.model.list(ref)) return
+    let active = true
+    onCleanup(() => {
+      active = false
+    })
+    void server.client.rpc(ContextCap)
+      .meter({}, { location: ref })
+      .then((result) => {
+        if (active) setCaps((result as { caps: MeterCap[] }).caps)
+      })
+      .catch(() => undefined)
   })
 
   return createMemo(() => {
@@ -35,7 +54,11 @@ export function compactionProgress(session: () => MountedSession) {
       (item) => item.providerID === message.model.providerID && item.id === message.model.id,
     )
     if (!model) return
-    const settings = (data.location.config.list(ref) ?? []).flatMap((entry) =>
+    const cap = caps().find((item) => item.providerID === model.providerID && item.modelID === model.id)
+    if (!cap || cap.input !== model.limit.input) return
+    const config = data.location.config.list(ref)
+    if (!config) return
+    const settings = config.flatMap((entry) =>
       entry.type === "document" && entry.info.compaction ? [entry.info.compaction] : [],
     )
     // Later config files override earlier ones, field by field.
@@ -67,7 +90,7 @@ export function CompactionMeter(props: { ctx: Parameters<Plugin.Setup>[0]; sessi
         const label = () =>
           props.ctx.t("meter.tooltip", {
             used: formatTokens(current().used),
-            point: formatTokens(current().point),
+            point: formatPoint(current().point),
             percent: Math.round(current().share * 100),
           })
         const height = () => INNER * current().share
